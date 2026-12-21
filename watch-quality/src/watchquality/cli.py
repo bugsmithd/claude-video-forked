@@ -98,3 +98,10 @@ def file_brief() -> int:
 def file_note() -> int:
     from .file_note import main
     return _run(main)
+
+
+# The recall harness (design L9). It grades a checker's items against the miss
+# fixture, so every checker gets one number on the same rows.
+def recall() -> int:
+    from .recall import main
+    return _run(main)

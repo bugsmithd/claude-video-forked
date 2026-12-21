@@ -38,6 +38,7 @@ watch-audit = "watchquality.cli:audit"
 wq-file-review = "watchquality.cli:file_review"
 wq-file-brief = "watchquality.cli:file_brief"
 wq-file-note = "watchquality.cli:file_note"
+wq-recall = "watchquality.cli:recall"
 
 [tool.setuptools.packages.find]
 where = ["src"]
