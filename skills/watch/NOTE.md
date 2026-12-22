@@ -52,6 +52,19 @@ your note format, let it derive the number rather than writing one.
 left out, each with its timestamp and one clause of why. A note that claims to
 have covered a busy ten minutes and lists nothing omitted is not credible.
 
+**Account for every inventory item.** When the run directory holds
+`inventory.json`, every item in it gets a mark in the note:
+
+- `{{INV cue-03}}` at the end of the row or section that covers the item.
+- `{{INV w2-05 skip: sponsor read}}` in the "did not write" list when you leave
+  it out on purpose. The reason after `skip:` is required.
+
+A mark on a list (`cue-03`, or a `steps` / `framework` item) covers its
+members, so mark the list once, not each step. Marks do not count as words.
+`watch-audit` fails the note (`E-INV-UNACCOUNTED`) when a `cue-NN` list has no
+mark, and warns (`W-INV-UNACCOUNTED`) for a `wN-NN` item with no mark. A mark
+that names no item in `inventory.json` fails as `E-INV-UNKNOWN`.
+
 **One argument is one row.** A claim, its mechanism and its example belong
 together. Splitting one argument across six rows to look thorough is measurable
 and is marked down — though it is a genuine trade: rules against splitting push

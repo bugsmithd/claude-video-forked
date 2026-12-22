@@ -79,6 +79,7 @@ import re
 import stat
 import sys
 import importlib
+import json
 import tempfile
 import unicodedata
 from datetime import date
@@ -395,9 +396,11 @@ def strip_machine_marks(body: str) -> str:
     Density measures what the author wrote. The demotion renderer adds an
     integrity blockquote and ORPHAN / auto-demoted markers, and counting those
     would make every render move the number the note declares -- the tool would
-    keep failing the note for the tool's own bytes.
+    keep failing the note for the tool's own bytes. `{{INV ...}}` marks are
+    bookkeeping for the inventory gate, not prose, so they go too.
     """
     body = body.replace(" " + ORPHAN_MARK, "").replace(" " + DEMOTED_MARK, "")
+    body = RE_INV_MARK.sub("", body)
     return "\n".join(l for l in body.split("\n")
                      if not l.startswith(INTEGRITY_PREFIX)
                      and l.strip() != SPECULATION_HEADING)
@@ -1131,6 +1134,7 @@ def check_note(path: Path, root: Path, require_density: bool,
     sets = find_sets(body, body_start_line)
     cite_defects += [f"{rel}:{s['line']} {s['error']}" for s in sets if "error" in s]
     cite_defects += check_enumerations(body, body_start_line, rel)
+    cite_defects += check_inventory(frontmatter, body, body_start_line, rel, root)[0]
     if floor:
         known = sidecar_paths(root, frontmatter) | {c["path"] for c in cites}
         cite_defects += check_floor(body, body_start_line, rel, known)
@@ -1800,6 +1804,94 @@ def check_oracle(frontmatter: str, rel, root: Path,
                 f"reads as a transcript carrying no segments, so no gate can "
                 f"say anything about a note graded against it"]
     return []
+
+
+# `{{INV <id>}}` says "this note covers inventory item <id> here";
+# `{{INV <id> skip: <reason>}}` says "left out on purpose, and why".
+RE_INV_MARK = re.compile(r"\{\{INV[ \t]+([A-Za-z0-9][A-Za-z0-9.\-]*)"
+                         r"(?:[ \t]+skip:([^}]*))?[ \t]*\}\}")
+INV_TAGGER_PREFIX = "cue-"
+
+
+def inventory_target(frontmatter: str, rel, root: Path) -> Path | None:
+    """The `inventory.json` beside this note's rendering, or None.
+
+    Only new `--make-note` runs write one (ADR claude-video-forked, amendment
+    2026-12-22), so None is how an old note stays out of the gate and keeps its
+    output byte-identical. A note whose oracle does not open is `check_oracle`'s
+    defect, reported there once.
+    """
+    rows = RE_NOTE_ORACLE.findall(frontmatter)
+    vid = RE_VIDEO_ID.search(frontmatter)
+    if len({r.strip() for r in rows}) != 1 or not rows[0].strip() or not vid:
+        return None
+    hit = note_oracle_target(rows[0].strip(), rel, root, vid.group(1))
+    if hit is None:
+        return None
+    inv = hit.parent / "inventory.json"
+    return inv if inv.is_file() else None
+
+
+def check_inventory(frontmatter: str, body: str, body_start_line: int, rel,
+                    root: Path) -> tuple[list[str], list[str]]:
+    """(defects, warnings): every inventory item is accounted for in the note.
+
+    Items the cue tagger found (`cue-NN`, 0 model calls) block as
+    E-INV-UNACCOUNTED. Items only the model inventory pass found (`wN-NN`) warn
+    as W-INV-UNACCOUNTED until A2-measure clears its bar. A mark on an item
+    accounts for its members, so a list is marked once.
+    """
+    inv = inventory_target(frontmatter, rel, root)
+    if inv is None:
+        return [], []
+    from .inventory import problems
+    try:
+        data = json.loads(inv.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, ValueError) as exc:
+        return [f"{rel}:1 E-INV-UNREADABLE {inv} does not read as JSON: {exc}"], []
+    bad = problems(data)
+    if bad:
+        return [f"{rel}:1 E-INV-UNREADABLE {inv} fails its schema: {bad[0]}"], []
+    items = {i["id"]: i for i in data["items"]}
+
+    defects: list[str] = []
+    marked: set[str] = set()
+    for m in RE_INV_MARK.finditer(body):
+        line = body_start_line + body.count("\n", 0, m.start())
+        ident, reason = m.group(1), m.group(2)
+        if ident not in items:
+            defects.append(f"{rel}:{line} E-INV-UNKNOWN {{{{INV {ident}}}}} names "
+                           f"no item in {inv.name}")
+            continue
+        if reason is not None and not reason.strip():
+            defects.append(f"{rel}:{line} E-INV-NOREASON {ident} is skipped "
+                           f"with no reason after skip:")
+            continue
+        marked.add(ident)
+
+    def accounted(item: dict) -> bool:
+        seen: set[str] = set()
+        while item is not None and item["id"] not in seen:
+            if item["id"] in marked:
+                return True
+            seen.add(item["id"])
+            item = items.get(item["parent"]) if item["parent"] else None
+        return False
+
+    warnings: list[str] = []
+    for ident, item in items.items():
+        if accounted(item):
+            continue
+        if ident.startswith(INV_TAGGER_PREFIX):
+            if item["parent"] is None:   # members ride on their list's mark
+                defects.append(
+                    f"{rel}:1 E-INV-UNACCOUNTED {ident} ({item['kind']} at "
+                    f"{item['anchor']:g}s) has no {{{{INV {ident}}}}} mark")
+        elif item["parent"] is None or item["parent"] not in items:
+            warnings.append(
+                f"{rel}:1 W-INV-UNACCOUNTED {ident} ({item['kind']} at "
+                f"{item['anchor']:g}s) has no {{{{INV {ident}}}}} mark")
+    return defects, warnings
 
 
 def check_required_lanes(frontmatter: str, rel) -> list[str]:
@@ -3550,6 +3642,11 @@ def main(argv: list[str], root: Path | None = None) -> int:
             continue
         rel = f.relative_to(root) if f.is_relative_to(root) else f
         defects += check_band(split[1], band, rel)
+        # Model-found inventory items warn until A2-measure clears its bar, so
+        # they go to stderr, which watch-audit prints, and never to the count.
+        fm_lines = len(split[0].split("\n")) + 3
+        for line in check_inventory(split[0], split[1], fm_lines, rel, root)[1]:
+            print(line, file=sys.stderr)
         if find_declarations(*normalise(split[1], 1)):
             declared += 1
 

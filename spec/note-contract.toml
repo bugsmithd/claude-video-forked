@@ -1672,3 +1672,91 @@ kind = "pytest"
 case = "the same refusal in the module's own selftest"
 test = "file_note::a title with no name in it is refused"
 kind = "selftest"
+
+# The inventory gate, added 2026-12-22 for new notes only. It runs when a
+# note's oracle rendering has an `inventory.json` beside it (written by
+# `wq-inventory`), and is silent otherwise, so no existing note changes.
+
+[[rule]]
+id = "INV-UNACCOUNTED"
+code = "E-INV-UNACCOUNTED"
+layer = "note-contract"
+owner = "resolve_note.check_inventory"
+trigger = "a note whose oracle rendering has an inventory.json beside it is checked"
+refuses = "a note that carries no {{INV id}} or {{INV id skip: reason}} mark for a list the cue tagger found (a cue-NN item with no parent); a mark on a list covers its members, and items only the model pass found (wN-NN) warn on stderr as W-INV-UNACCOUNTED and do not block"
+excused_by = []
+exit = 1
+
+[[rule.neighbour]]
+case = "a note that marks one tagger list and leaves the second one out"
+test = "tests/test_inventory_gate.py::test_tagger_list_missing_from_note_blocks"
+kind = "pytest"
+[[rule.neighbour]]
+case = "a list member with no mark of its own, whose list root is marked, which must NOT be refused"
+test = "tests/test_inventory_gate.py::test_marking_a_list_root_accounts_for_its_members"
+kind = "pytest"
+[[rule.neighbour]]
+case = "an item only the model pass found, left unmarked, which warns and must NOT block"
+test = "tests/test_inventory_gate.py::test_model_only_items_warn_and_do_not_block"
+kind = "pytest"
+[[rule.neighbour]]
+case = "a run with no inventory.json at all, which must reach this code never"
+test = "tests/test_inventory_gate.py::test_no_inventory_means_no_gate"
+kind = "pytest"
+
+[[rule]]
+id = "INV-NOREASON"
+code = "E-INV-NOREASON"
+layer = "note-contract"
+owner = "resolve_note.check_inventory"
+trigger = "a note carries an {{INV id skip: ...}} mark and an inventory.json is beside its oracle rendering"
+refuses = "a skip mark with nothing after skip:, which would account for a list while saying nothing about why it was left out"
+excused_by = []
+exit = 1
+
+[[rule.neighbour]]
+case = "a skip mark with an empty reason"
+test = "tests/test_inventory_gate.py::test_skip_without_reason_is_a_defect"
+kind = "pytest"
+[[rule.neighbour]]
+case = "a skip mark that gives a reason, which accounts for the list and must NOT be refused"
+test = "tests/test_inventory_gate.py::test_skip_with_reason_accounts_for_a_list"
+kind = "pytest"
+
+[[rule]]
+id = "INV-UNKNOWN"
+code = "E-INV-UNKNOWN"
+layer = "note-contract"
+owner = "resolve_note.check_inventory"
+trigger = "a note carries an {{INV id}} mark and an inventory.json is beside its oracle rendering"
+refuses = "a mark that names no item in inventory.json, so a typo cannot quietly account for nothing"
+excused_by = []
+exit = 1
+
+[[rule.neighbour]]
+case = "a note with every list marked plus one mark for an id the inventory does not hold"
+test = "tests/test_inventory_gate.py::test_mark_naming_no_item_is_a_defect"
+kind = "pytest"
+[[rule.neighbour]]
+case = "a note whose every mark names a real item, which must NOT be refused"
+test = "tests/test_inventory_gate.py::test_every_tagger_list_marked_passes"
+kind = "pytest"
+
+[[rule]]
+id = "INV-UNREADABLE"
+code = "E-INV-UNREADABLE"
+layer = "note-contract"
+owner = "resolve_note.check_inventory"
+trigger = "an inventory.json is found beside a note's oracle rendering"
+refuses = "an inventory that does not parse as JSON or fails the inventory schema, naming the first problem instead of raising or passing the note unchecked"
+excused_by = []
+exit = 1
+
+[[rule.neighbour]]
+case = "an inventory.json that is not JSON"
+test = "tests/test_inventory_gate.py::test_unreadable_inventory_is_a_defect"
+kind = "pytest"
+[[rule.neighbour]]
+case = "an inventory.json that parses but whose item lacks the schema's fields"
+test = "tests/test_inventory_gate.py::test_inventory_failing_its_schema_is_a_defect"
+kind = "pytest"

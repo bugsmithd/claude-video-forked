@@ -164,6 +164,15 @@ Ordinary `/watch` is built to throw the evidence away — a temp directory, a "d
 - The seconds the dedup pass collapsed are **recorded, not just counted**, so a held slide can be described across the whole span it was up.
 - A `run.json` is written: a sha256 per frame and for the source, the transcript backend, and every second the transcript starts on — which are the only seconds a claim may be anchored to.
 
+**Captions only by default for a new English note.** Run `--make-note` with `--detail transcript`: no frames, and no video download when the video has a caption track. YouTube captions exist for almost every video, and a caption mishearing ("for steps" for "four steps") is fixed from the sentence around it. Add frames (`--detail balanced`, or `--timestamps` for single moments) only when the video teaches on screen: code, slides, diagrams, a UI. Whisper stays the fallback for a video with no caption track.
+
+**List what the video teaches before you write.** `<transcript>` below is the caption file named in `run.json` → `transcript.subtitle_path` (read against the run directory), or `<run-dir>/transcript.*.vtt` when that is `null`. Not `run.json` itself: it holds segment start times, not the words. Run both, in this order:
+
+1. `wq-inventory tag <transcript> --out <run-dir>/inventory.json` — finds every list the speaker announces ("three mistakes", "first ... second ...", "step one"). No model call. Each list is an item with an id `cue-NN`.
+2. Read `INVENTORY.md` beside this file and run its pass once per window from `wq-note-windows <transcript> --json`. Append each window's items (ids `wN-NN`) to `items` in the same `inventory.json`. Then run `wq-inventory check <run-dir>/inventory.json`; exit 0 is required.
+
+The note must account for every item: NOTE.md says how. `watch-audit` blocks a note that skips a `cue-NN` list and warns about a skipped `wN-NN` item.
+
 **Then read `NOTE.md` beside this file and follow it instead of Step 4.** It carries the note contract: evidence classes, the verbatim-quote rule, hedges, the do-not-name-the-speaker rule, and how to read frames in batches. The report prints the `run.json` path and points at it.
 
 Check the finished note with one command:

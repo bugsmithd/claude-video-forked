@@ -537,7 +537,12 @@ def test_no_rule_id_is_used_twice():
 # unwritten -- reviews and the audit are addressed by video id alone, and the
 # note filer refuses the second note in its own words -- so the rule writes
 # down a shape three other mechanisms already assume.
-FROZEN_RULE_COUNT = 147
+# 147 -> 151 on 2026-12-22, for the inventory gate (yt notes stop missing what
+# a video teaches). Four codes, one owner, check_inventory: a cue-tagger list
+# with no mark, a skip with no reason, a mark naming no item, and an inventory
+# that cannot be read. It runs only when inventory.json sits beside the oracle
+# rendering, so it reopens the table for new notes without touching old ones.
+FROZEN_RULE_COUNT = 151
 
 
 def test_the_table_is_closed():
