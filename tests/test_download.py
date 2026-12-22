@@ -80,6 +80,45 @@ def test_pick_subtitle_prefers_original_over_translation(tmp_path):
     assert download._pick_subtitle(tmp_path).name == "video.tr-orig.vtt"
 
 
+# --- an auto-dubbed video ----------------------------------------------------
+# YouTube's auto-dubbing gives each dubbed audio track its own "<lang>-orig"
+# caption track, so one English video arrived with twenty of them. The picker
+# took the first alphabetically, and a captions-only note on AGwNx57ABfM
+# (2026-12-22, info.json language "en-US") was handed Bengali. The video's own
+# declared language says which "-orig" is the spoken one.
+
+DUBBED = ("video.bn-orig.vtt", "video.de-orig.vtt", "video.en-orig.vtt",
+          "video.hi-orig.vtt")
+
+
+def _dubbed(out_dir: Path, language: str | None) -> None:
+    out_dir.mkdir(parents=True, exist_ok=True)
+    for name in DUBBED:
+        (out_dir / name).write_text("WEBVTT\n", encoding="utf-8")
+    _info_json(out_dir, id="AGwNx57ABfM", language=language)
+
+
+def test_a_dubbed_video_gets_the_track_in_its_own_language(monkeypatch, tmp_path):
+    _capture_argv(monkeypatch)
+    _dubbed(tmp_path / "download", "en-US")
+    got = download.fetch_captions(URL, tmp_path / "download")
+    assert Path(got["subtitle_path"]).name == "video.en-orig.vtt"
+
+
+def test_a_non_english_dubbed_video_gets_its_own_language(monkeypatch, tmp_path):
+    _capture_argv(monkeypatch)
+    _dubbed(tmp_path / "download", "hi")
+    got = download.fetch_captions(URL, tmp_path / "download")
+    assert Path(got["subtitle_path"]).name == "video.hi-orig.vtt"
+
+
+def test_a_dubbed_video_with_no_declared_language_keeps_the_old_pick(monkeypatch, tmp_path):
+    _capture_argv(monkeypatch)
+    _dubbed(tmp_path / "download", None)
+    got = download.fetch_captions(URL, tmp_path / "download")
+    assert Path(got["subtitle_path"]).name == "video.bn-orig.vtt"
+
+
 # --- what the projection is allowed to drop ----------------------------------
 # `_read_info` narrows yt-dlp's info.json down to the handful of fields the
 # report and the run record read. Narrowing is right, and it is also silent: a

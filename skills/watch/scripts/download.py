@@ -60,10 +60,20 @@ def resolve_local(path: str) -> dict:
     }
 
 
-def _pick_subtitle(out_dir: Path) -> Path | None:
+def _pick_subtitle(out_dir: Path, language: str | None = None) -> Path | None:
     candidates = sorted(out_dir.glob("video*.vtt"))
     if not candidates:
         return None
+    # An auto-dubbed video carries one "<lang>-orig" track per dubbed audio
+    # track, so "-orig" alone no longer names the spoken one. The video's own
+    # declared language does ("en-US" -> "en-orig"); without it the first
+    # "-orig" below is kept, as before.
+    if language:
+        base = language.split("-")[0].lower()
+        for tag in (language.lower(), base):
+            for c in candidates:
+                if c.name.lower().endswith(f".{tag}-orig.vtt"):
+                    return c
     # The spoken-language track wins over any translation of it, so "-orig" is
     # checked before the English markers. Without this the English translation is
     # picked even when the original was downloaded alongside it.
@@ -113,8 +123,8 @@ def fetch_captions(url: str, out_dir: Path) -> dict:
             f"captions may be unavailable",
             file=sys.stderr,
         )
-    subtitle = _pick_subtitle(out_dir)
     info = _read_info(out_dir / "video.info.json", url)
+    subtitle = _pick_subtitle(out_dir, (info or {}).get("language"))
     return {
         "video_path": None,
         "subtitle_path": str(subtitle) if subtitle else None,
@@ -190,8 +200,8 @@ def download_url(
             f"yt-dlp did not produce a video file in {out_dir} (exit {result.returncode})"
         )
 
-    subtitle = _pick_subtitle(out_dir)
     info = _read_info(out_dir / "video.info.json", url)
+    subtitle = _pick_subtitle(out_dir, (info or {}).get("language"))
 
     return {
         "video_path": str(video),
