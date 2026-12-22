@@ -39,6 +39,7 @@ wq-file-review = "watchquality.cli:file_review"
 wq-file-brief = "watchquality.cli:file_brief"
 wq-file-note = "watchquality.cli:file_note"
 wq-recall = "watchquality.cli:recall"
+wq-inventory = "watchquality.inventory:main"   # cli.py is sealed (lane A1-recall); main(None) reads sys.argv
 
 [tool.setuptools.packages.find]
 where = ["src"]
