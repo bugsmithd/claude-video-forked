@@ -4,11 +4,15 @@ from __future__ import annotations
 import base64
 import json
 import math
+import os
 import subprocess
+import urllib.error
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
+import gate
 import whisper
 
 
@@ -2465,3 +2469,160 @@ class TestAThinnedRequestIsReRequested:
         assert len(seen["requests"]) == 6
         assert [name for name, _plan in seen["cuts"]] == ["chunks", "chunks-2"]
         assert "3 request(s), none thinned" in capsys.readouterr().err
+
+
+class _Answer:
+    def __init__(self, body: dict):
+        self.body = json.dumps(body).encode()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def read(self):
+        return self.body
+
+
+def _too_many(url, headers=None):
+    return urllib.error.HTTPError(url, 429, "Too Many Requests", headers or {}, None)
+
+
+class TestRateLimitsAndReceipts:
+    """A refused run keeps what it paid for, and a rerun buys only the rest."""
+
+    @pytest.fixture
+    def pieces(self, tmp_path):
+        # IDENTICAL BYTES in the first two, as two silent pieces would have.
+        out = []
+        for index, body in enumerate([b"same", b"same", b"last"]):
+            path = tmp_path / f"p{index}.mp3"
+            path.write_bytes(body)
+            out.append((path, index * 600.0))
+        return out
+
+    @pytest.fixture
+    def service(self, monkeypatch):
+        """A stub provider: `refuse` holds the audio bytes it answers 429 to."""
+        monkeypatch.setattr(whisper, "_read_config_value", lambda name: None)
+        whisper.reset_detected_language()
+        stub = SimpleNamespace(refuse=set(), headers={}, sent=[], languages=[],
+                               language="en", segments=None)
+
+        def urlopen(request, timeout=None, context=None):
+            body = json.loads(request.data)
+            audio = base64.b64decode(body["input_audio"]["data"])
+            stub.sent.append(audio)
+            stub.languages.append(body.get("language"))
+            if audio in stub.refuse:
+                raise _too_many(request.full_url, stub.headers)
+            segments = stub.segments
+            if segments is None:
+                segments = [{"start": 0, "end": 2, "text": f"n{len(stub.sent)}"}]
+            return _Answer({"language": stub.language, "segments": segments})
+
+        monkeypatch.setattr(whisper, "urlopen", urlopen)
+        yield stub
+        whisper.reset_detected_language()
+
+    @staticmethod
+    def _run(pieces):
+        whisper.reset_detected_language()
+        return whisper.transcribe_chunks(
+            pieces, lambda path, offset: whisper._transcribe_file(
+                "openrouter", "sk", path, None, offset))
+
+    def test_a_429_on_the_last_piece_stops_and_a_rerun_sends_only_it(
+            self, pieces, service):
+        service.refuse = {b"last"}
+        with pytest.raises(gate.RateLimited) as caught:
+            self._run(pieces)
+        assert "2 of 3 pieces are saved" in str(caught.value)
+        assert "run the same command again" in str(caught.value)
+        assert service.sent == [b"same", b"same"] + [b"last"] * whisper.MAX_ATTEMPTS
+
+        service.refuse, service.sent, service.languages = set(), [], []
+        segments = self._run(pieces)
+        assert service.sent == [b"last"]
+        assert [seg["start"] for seg in segments] == [0, 600, 1200]
+        # The receipt restored the pin, so the new request still names it.
+        assert service.languages == ["en"]
+
+    def test_a_429_on_an_early_piece_never_sends_the_later_ones(
+            self, pieces, service):
+        service.refuse = {b"same"}
+        with pytest.raises(gate.RateLimited):
+            self._run(pieces)
+        assert b"last" not in service.sent
+
+    def test_a_pause_longer_than_the_run_will_wait_sends_nothing_more(
+            self, pieces, service):
+        service.refuse, service.headers = {b"last"}, {"Retry-After": "3600"}
+        with pytest.raises(gate.RateLimited):
+            self._run(pieces)
+        assert service.sent.count(b"last") == 1
+
+    def test_empty_and_wrong_language_answers_are_not_saved(
+            self, pieces, service, tmp_path):
+        receipts = Path(os.environ["WATCH_RECEIPT_DIR"])
+        service.segments = []
+        whisper._transcribe_file("openrouter", "sk", pieces[0][0])
+        service.segments, service.language = None, "cy"
+        with pytest.raises(whisper.LanguageMismatch):
+            whisper._transcribe_file("openrouter", "sk", pieces[0][0])
+        assert not receipts.exists() or not list(receipts.iterdir())
+
+    def test_a_coarse_answer_is_neither_saved_nor_served_as_a_first_decode(
+            self, pieces, service):
+        service.segments = [{"start": 0, "end": 40, "text": "a b"},
+                            {"start": 40, "end": 80, "text": "c d"}]
+        for _ in range(2):
+            with pytest.raises(SystemExit):
+                whisper._transcribe_file("openrouter", "sk", pieces[0][0])
+        assert len(service.sent) == 2
+
+    def test_a_second_decode_is_not_answered_by_the_first(self, pieces, service):
+        path = pieces[0][0]
+        whisper.seed_openrouter_language("en")
+        whisper._transcribe_file("openrouter", "sk", path)
+        whisper._transcribe_file("openrouter", "sk", path, whisper.OPENROUTER_MODEL)
+        assert len(service.sent) == 2
+
+    def test_a_receipt_hit_is_still_checked_for_granularity(
+            self, pieces, service, monkeypatch):
+        path = pieces[0][0]
+        whisper.seed_openrouter_language("en")
+        whisper._transcribe_file("openrouter", "sk", path)
+        checked = []
+        monkeypatch.setattr(whisper, "check_granularity",
+                            lambda *a, **k: checked.append(k))
+        whisper._transcribe_file("openrouter", "sk", path)
+        assert checked == [{"refuse": True}] and len(service.sent) == 1
+
+    def test_the_receipt_folder_is_private_and_holds_no_leftovers(
+            self, pieces, service):
+        self._run(pieces)
+        receipts = Path(os.environ["WATCH_RECEIPT_DIR"])
+        assert receipts.stat().st_mode & 0o777 == 0o700
+        assert [p.suffix for p in receipts.iterdir()] == [".json"] * 3
+
+    @pytest.mark.parametrize("header,pause", [("37", 37.0), (None, 3.0)])
+    def test_groq_waits_out_the_pause_it_was_given(
+            self, pieces, monkeypatch, _private_gate, header, pause):
+        """Two 429s in a row are survivable, and each one is waited out."""
+        at = []
+
+        def urlopen(request, timeout=None, context=None):
+            at.append(_private_gate.now)
+            if len(at) <= 2:
+                raise _too_many(request.full_url,
+                                {"Retry-After": header} if header else {})
+            return _Answer({"segments": [{"start": 0, "end": 1, "text": "hi"}]})
+
+        monkeypatch.setattr(whisper, "urlopen", urlopen)
+        segments = whisper._transcribe_file("groq", "sk", pieces[0][0])
+        assert [seg["text"] for seg in segments] == ["hi"]
+        # Groq's own 6-second spacing is the floor under a shorter pause.
+        assert at[1] - at[0] == pytest.approx(max(pause, 6.0), abs=0.1)
+        assert at[2] - at[1] >= max(pause, 5.0) - 0.1

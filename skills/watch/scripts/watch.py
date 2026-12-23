@@ -156,10 +156,12 @@ def main() -> int:
     # (properties I26, I28).
     parsed_subtitle_path: str | None = None
     video_path: str | None = None
+    captions_blocked = False
 
     if url_source:
         print("[watch] checking metadata/captions via yt-dlp…", file=sys.stderr)
         dl = fetch_captions(args.source, work / "download")
+        captions_blocked = (dl.get("caption_state") or "none") == "blocked" and not args.no_captions
         if make_note and not args.out_dir:
             work = rehome(work, note_run_dir(
                 note_root, video_id_of(args.source, dl.get("info") or {})), dl)
@@ -209,6 +211,7 @@ def main() -> int:
                 args.source,
                 work / "download",
                 audio_only=audio_only,
+                fetched=dl,
             )
         else:
             print("[watch] using local file…", file=sys.stderr)
@@ -340,7 +343,11 @@ def main() -> int:
     whisper_unavailable = False
     if not transcript_segments and not args.no_whisper and video_path and meta.get("has_audio"):
         backend, api_key = load_api_key(args.whisper)
-        if backend and api_key:
+        if captions_blocked and args.whisper is None and backend != "local":
+            # The captions probably exist, so nothing is paid for without an ask.
+            print("[watch] captions are blocked — not starting cloud transcription",
+                  file=sys.stderr)
+        elif backend and api_key:
             # Cloud backend first; if it fails and a local whisper.cpp install
             # is configured, retry locally before giving up on a transcript.
             attempts = [(backend, api_key)]
@@ -406,6 +413,9 @@ def main() -> int:
                 frames = merge_frames(frames, burn_stamps(stamp_paths(late_frames)))
 
     info = dl.get("info") or {}
+    blocked_without_transcript = (
+        captions_blocked and not transcript_segments
+        and not whisper_attempted and not whisper_unavailable)
 
     print()
     print("# watch: video report")
@@ -505,6 +515,8 @@ def main() -> int:
         print("```")
         print(transcript_text)
         print("```")
+    elif blocked_without_transcript:
+        print("_No transcript: captions are blocked right now, which is not the same as missing._")
     elif detail == "transcript":
         print(
             "_No transcript available at transcript detail. Captions were missing and Whisper was "
@@ -532,8 +544,16 @@ def main() -> int:
     # FOCUS WINDOW over a complete transcript is the correct answer to the
     # question that was asked.
     transcription_failed = ((whisper_attempted and not whisper_returned_segments)
-                            or whisper_unavailable)
-    if whisper_unavailable:
+                            or whisper_unavailable or blocked_without_transcript)
+    if blocked_without_transcript:
+        print()
+        print(
+            "> **Captions blocked.** The site refused the caption request, so this "
+            "run has no transcript. Run the same command again later, or add "
+            "`--whisper groq|openai|openrouter|local` to transcribe the audio "
+            "now. The exit status is 1."
+        )
+    elif whisper_unavailable:
         print()
         print(
             "> **Transcription unavailable.** This video had no captions and "

@@ -201,7 +201,8 @@ def test_a_url_run_records_the_caption_file_its_segments_came_from(
 
 
 def _whisper_run(monkeypatch, tmp_path: Path, transcribe, *args: str,
-                 credential: tuple = ("openrouter", "sk"), info: dict | None = None):
+                 credential: tuple = ("openrouter", "sk"), info: dict | None = None,
+                 caption_state: str | None = None):
     """Drive watch.main() with yt-dlp, ffprobe and Whisper all stubbed.
 
     `credential` is what `load_api_key` returns, and it is a PARAMETER rather
@@ -222,6 +223,8 @@ def _whisper_run(monkeypatch, tmp_path: Path, transcribe, *args: str,
                "downloaded": True,
                "info": info or {"title": "A Talk", "duration": 600,
                                 "id": "vid0000000"}}
+    if caption_state:
+        fetched["caption_state"] = caption_state
     monkeypatch.setattr(watch, "fetch_captions", lambda *a, **k: dict(fetched))
     monkeypatch.setattr(watch, "download", lambda *a, **k: dict(fetched))
     monkeypatch.setattr(watch, "get_metadata", lambda *a, **k: {
@@ -352,3 +355,24 @@ def test_a_video_with_no_speech_is_a_failed_run(monkeypatch, tmp_path: Path):
     code, out = _whisper_run(monkeypatch, tmp_path, silent)
     assert code == 1
     assert "Transcription failed" in out
+
+
+def test_blocked_captions_do_not_start_cloud_transcription(monkeypatch, tmp_path: Path):
+    def never_called(*a, **k):
+        raise AssertionError("paid transcription started for blocked captions")
+
+    code, out = _whisper_run(monkeypatch, tmp_path, never_called,
+                             credential=("groq", "k"), caption_state="blocked")
+    assert code == 1
+    assert "Captions blocked" in out and "again later" in out
+    assert "Captions were missing" not in out
+
+
+def test_blocked_captions_still_transcribe_when_asked(monkeypatch, tmp_path: Path):
+    def healthy(*a, **k):
+        return [{"start": 0.0, "end": 1.0, "text": "spoken"}], "groq"
+
+    code, out = _whisper_run(monkeypatch, tmp_path, healthy, "--whisper", "groq",
+                             credential=("groq", "k"), caption_state="blocked")
+    assert code == 0
+    assert "spoken" in out and "Captions blocked" not in out

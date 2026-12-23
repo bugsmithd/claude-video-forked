@@ -14,6 +14,7 @@ Pure stdlib — no `pip install groq` or `pip install openai` needed.
 """
 from __future__ import annotations
 
+import hashlib
 import io
 import json
 import math
@@ -25,11 +26,15 @@ import ssl
 import statistics
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.error
 import uuid
 from pathlib import Path
+from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
+
+import gate
 
 
 GROQ_ENDPOINT = "https://api.groq.com/openai/v1/audio/transcriptions"
@@ -719,8 +724,30 @@ def _build_multipart(fields: dict[str, str], file_path: Path) -> tuple[bytes, st
 
 
 MAX_ATTEMPTS = 4       # initial + 3 retries
-MAX_429_RETRIES = 2
 RETRY_BASE_DELAY = 2.0
+
+# Seconds between requests to one host, shared by every session through `gate`.
+# Groq lists whisper-large-v3 at 10 requests a minute.
+REQUEST_SPACING = {"api.groq.com": 6.0}
+DEFAULT_REQUEST_SPACING = 1.0
+
+
+def _wait_turn(host: str) -> None:
+    gate.wait(host, REQUEST_SPACING.get(host, DEFAULT_REQUEST_SPACING))
+
+
+def _block_after_429(host: str, exc: urllib.error.HTTPError, attempt: int) -> None:
+    """Share the pause the provider asked for; the next `_wait_turn` serves it."""
+    delay = _retry_after(exc) or RETRY_BASE_DELAY * (2 ** attempt) + 1
+    gate.block(host, delay)
+    print(f"[watch] {host} HTTP 429 — pausing {delay:.1f}s "
+          f"(attempt {attempt + 1}/{MAX_ATTEMPTS})", file=sys.stderr)
+
+
+def _attempts_exhausted(message: str, last_exc: Exception | None) -> SystemExit:
+    """The final error, typed so a rate limit stops the run and not one piece."""
+    limited = isinstance(last_exc, urllib.error.HTTPError) and last_exc.code == 429
+    return gate.RateLimited(message) if limited else SystemExit(message)
 
 
 def _post_whisper(endpoint: str, api_key: str, model: str, audio_path: Path) -> dict:
@@ -740,11 +767,12 @@ def _post_whisper(endpoint: str, api_key: str, model: str, audio_path: Path) -> 
     }
 
     context = ssl.create_default_context()
-    rate_limit_hits = 0
+    host = urlsplit(endpoint).hostname or endpoint
     last_exc: Exception | None = None
     last_detail = ""
 
     for attempt in range(MAX_ATTEMPTS):
+        _wait_turn(host)
         request = Request(endpoint, data=body, headers=headers, method="POST")
         try:
             with urlopen(request, timeout=300, context=context) as response:
@@ -758,13 +786,10 @@ def _post_whisper(endpoint: str, api_key: str, model: str, audio_path: Path) -> 
                 raise SystemExit(f"Whisper request failed: {exc}{detail}")
 
             if exc.code == 429:
-                rate_limit_hits += 1
-                if rate_limit_hits >= MAX_429_RETRIES:
-                    raise SystemExit(f"Whisper request failed: {exc}{detail}")
-                delay = _retry_after(exc) or RETRY_BASE_DELAY * (2 ** attempt) + 1
-            else:
-                delay = RETRY_BASE_DELAY * (2 ** attempt)
+                _block_after_429(host, exc, attempt)
+                continue
 
+            delay = RETRY_BASE_DELAY * (2 ** attempt)
             if attempt < MAX_ATTEMPTS - 1:
                 print(
                     f"[watch] whisper HTTP {exc.code} — retrying in {delay:.1f}s "
@@ -790,9 +815,9 @@ def _post_whisper(endpoint: str, api_key: str, model: str, audio_path: Path) -> 
         except json.JSONDecodeError as exc:
             raise SystemExit(f"Whisper returned non-JSON response: {exc}: {payload[:200]}")
 
-    raise SystemExit(
-        f"Whisper request failed after {MAX_ATTEMPTS} attempts: {last_exc}{last_detail}"
-    )
+    raise _attempts_exhausted(
+        f"Whisper request failed after {MAX_ATTEMPTS} attempts: {last_exc}{last_detail}",
+        last_exc)
 
 
 def _post_openrouter(api_key: str, model: str, audio_path: Path,
@@ -859,7 +884,9 @@ def _post_openrouter(api_key: str, model: str, audio_path: Path,
     context = ssl.create_default_context()
     last_exc: Exception | None = None
     last_detail = ""
+    host = urlsplit(OPENROUTER_ENDPOINT).hostname or OPENROUTER_ENDPOINT
     for attempt in range(MAX_ATTEMPTS):
+        _wait_turn(host)
         request = Request(OPENROUTER_ENDPOINT, data=body, headers=headers,
                           method="POST")
         try:
@@ -878,6 +905,9 @@ def _post_openrouter(api_key: str, model: str, audio_path: Path,
                 )
             if 400 <= exc.code < 500 and exc.code != 429:
                 raise SystemExit(f"OpenRouter request failed: {exc}{detail}")
+            if exc.code == 429:
+                _block_after_429(host, exc, attempt)
+                continue
             delay = (_retry_after(exc) or RETRY_BASE_DELAY * (2 ** attempt))
         except (urllib.error.URLError, TimeoutError, ConnectionResetError,
                 OSError) as exc:
@@ -896,9 +926,9 @@ def _post_openrouter(api_key: str, model: str, audio_path: Path,
                   file=sys.stderr)
             time.sleep(delay)
 
-    raise SystemExit(
+    raise _attempts_exhausted(
         f"OpenRouter request failed after {MAX_ATTEMPTS} attempts: "
-        f"{last_exc}{last_detail}")
+        f"{last_exc}{last_detail}", last_exc)
 
 
 def _read_error_body(exc: urllib.error.HTTPError) -> str:
@@ -1261,7 +1291,9 @@ def transcribe_chunks(
     """Transcribe each chunk, shift its segments by the chunk offset, concatenate.
 
     A chunk that fails after its own retries is logged and skipped so one bad
-    slice doesn't discard the whole transcript. Raises only if every chunk fails.
+    slice doesn't discard the whole transcript. Raises if every chunk fails, or
+    at once on a rate limit: the next piece would be refused as well, and the
+    finished ones are saved as receipts for the rerun.
 
     `dropped` is an out-parameter. A chunk that contributes no segments appends
     `(start, end, reason)` in seconds, with `end` None for the last chunk whose
@@ -1287,9 +1319,14 @@ def transcribe_chunks(
     """
     segments: list[dict] = []
     failures = 0
+    saved = 0
     for index, (path, offset) in enumerate(chunks):
         try:
             chunk_segments = transcribe_one(path, offset)
+        except gate.RateLimited as exc:
+            raise gate.RateLimited(
+                f"{exc} — {saved} of {len(chunks)} pieces are saved; run the "
+                f"same command again and only the missing ones are sent") from exc
         except SystemExit as exc:
             failures += 1
             lost_from, lost_to = _chunk_span(chunks, index, keeps)
@@ -1304,6 +1341,7 @@ def transcribe_chunks(
                 file=sys.stderr,
             )
             continue
+        saved += bool(chunk_segments)
 
         run = longest_identical_run(chunk_segments)
         if retry_window and run >= LOOP_RUN:
@@ -1697,6 +1735,58 @@ def check_granularity(segments: list[dict], model: str | None,
           file=sys.stderr)
 
 
+def _receipt_path(audio_path: Path, backend: str, model: str,
+                  provider: str | None, language: str | None,
+                  offset_seconds: float, repeat: bool) -> Path | None:
+    """Where the answer to exactly this request is kept; None if unreadable audio.
+
+    The offset is in the key because two silent pieces have identical bytes.
+    `repeat` keeps a second decode from being answered by the first one, which
+    would make the two agree by construction.
+    """
+    override = os.environ.get("WATCH_RECEIPT_DIR")
+    folder = (Path(override).expanduser() if override
+              else Path.home() / ".cache" / "watch" / "receipts")
+    try:
+        audio_hash = hashlib.sha256(audio_path.read_bytes()).hexdigest()
+    except OSError:
+        return None  # the request itself reports the unreadable file
+    key = json.dumps([audio_hash, backend, model, provider, language,
+                      float(offset_seconds), repeat])
+    return folder / f"{hashlib.sha256(key.encode('utf-8')).hexdigest()}.json"
+
+
+def _read_receipt(path: Path | None, offset_seconds: float) -> dict | None:
+    """The saved answer, or None when it is missing or unreadable."""
+    if path is None:
+        return None
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(data, dict) or not data.get("segments"):
+        return None
+    print(f"[watch] piece at {offset_seconds:.0f}s was already transcribed — "
+          f"using the saved answer", file=sys.stderr)
+    return data
+
+
+def _save_receipt(path: Path, segments: list[dict], language: str | None) -> None:
+    """Keep a paid answer. A full disk costs the receipt, never the answer."""
+    temporary = None
+    try:
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        fd, temporary = tempfile.mkstemp(dir=path.parent, suffix=".tmp")
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump({"segments": segments, "language": language}, fh)
+        os.replace(temporary, path)
+    except OSError as exc:
+        print(f"[watch] could not save this piece ({exc}); a rerun will send "
+              f"it again", file=sys.stderr)
+        if temporary:
+            Path(temporary).unlink(missing_ok=True)
+
+
 def _transcribe_file(backend: str, api_key: str, audio_path: Path,
                      model_override: str | None = None,
                      offset_seconds: float = 0.0) -> list[dict]:
@@ -1709,15 +1799,26 @@ def _transcribe_file(backend: str, api_key: str, audio_path: Path,
     The segments come back 0-based and the caller shifts them; `offset_seconds`
     says where this file sits in the video so that a refusal, which never
     reaches the caller's shift, can still name a clock range a reader can check.
+
+    A cloud answer is saved once it has passed every check, and an identical
+    request is answered from that receipt instead of being paid for again.
     """
+    repeat = model_override is not None
+    receipt = saved = code = None
     if backend == "groq":
         model = GROQ_MODEL
-        segments = _segments_from_response(
+        receipt = _receipt_path(audio_path, backend, model, None, None,
+                                offset_seconds, repeat)
+        saved = _read_receipt(receipt, offset_seconds)
+        segments = saved["segments"] if saved else _segments_from_response(
             _post_whisper(GROQ_ENDPOINT, api_key, GROQ_MODEL, audio_path),
             offset_seconds=offset_seconds)
     elif backend == "openai":
         model = OPENAI_MODEL
-        segments = _segments_from_response(
+        receipt = _receipt_path(audio_path, backend, model, None, None,
+                                offset_seconds, repeat)
+        saved = _read_receipt(receipt, offset_seconds)
+        segments = saved["segments"] if saved else _segments_from_response(
             _post_whisper(OPENAI_ENDPOINT, api_key, OPENAI_MODEL, audio_path),
             offset_seconds=offset_seconds)
     elif backend == "openrouter":
@@ -1727,34 +1828,41 @@ def _transcribe_file(backend: str, api_key: str, audio_path: Path,
         # on every later request, and a response in another language is refused
         # rather than kept, because the router may not honour the field.
         language = openrouter_language()
-        data = _post_openrouter(api_key, model, audio_path,
-                                _read_config_value("WATCH_OPENROUTER_PROVIDER"),
-                                language)
-        returned = data.get("language")
-        code = normalise_language(returned)
-        # A value that cannot be read as a language is neither pinned nor
-        # refused: refusing would fail a healthy run on a label, and pinning
-        # would send the label on every later request.
-        if code is None and returned not in (None, "", "auto"):
-            if repr(returned) not in _UNKNOWN_LANGUAGES_NAMED:
-                _UNKNOWN_LANGUAGES_NAMED.add(repr(returned))
-                print(f"[watch] {model} returned language {returned!r}, which "
-                      f"is not a known language code or name — not pinned and "
-                      f"not compared", file=sys.stderr)
-        elif language and code and code != (normalise_language(language)
-                                             or language.strip().lower()):
-            duration = data.get("duration")
-            raise LanguageMismatch(
-                f"asked for language {language!r} and got {returned!r} back "
-                f"for "
-                f"{_format_span(offset_seconds, offset_seconds + duration if duration else None)}"
-                f"; its timings may still line up, but its words are not "
-                f"the run's speech")
-        segments = _segments_from_response(
-            data, allow_untimed=False, offset_seconds=offset_seconds)
-        if language is None and code:
-            print(f"[watch] language {code!r} detected by the first request",
-                  file=sys.stderr)
+        provider = (_read_config_value("WATCH_OPENROUTER_PROVIDER")
+                    or OPENROUTER_PROVIDER)
+        receipt = _receipt_path(audio_path, backend, model, provider, language,
+                                offset_seconds, repeat)
+        saved = _read_receipt(receipt, offset_seconds)
+        if saved:
+            segments, code = saved["segments"], saved.get("language")
+        else:
+            data = _post_openrouter(api_key, model, audio_path,
+                                    provider, language)
+            returned = data.get("language")
+            code = normalise_language(returned)
+            # A value that cannot be read as a language is neither pinned nor
+            # refused: refusing would fail a healthy run on a label, and pinning
+            # would send the label on every later request.
+            if code is None and returned not in (None, "", "auto"):
+                if repr(returned) not in _UNKNOWN_LANGUAGES_NAMED:
+                    _UNKNOWN_LANGUAGES_NAMED.add(repr(returned))
+                    print(f"[watch] {model} returned language {returned!r}, which "
+                          f"is not a known language code or name — not pinned and "
+                          f"not compared", file=sys.stderr)
+            elif language and code and code != (normalise_language(language)
+                                                 or language.strip().lower()):
+                duration = data.get("duration")
+                raise LanguageMismatch(
+                    f"asked for language {language!r} and got {returned!r} back "
+                    f"for "
+                    f"{_format_span(offset_seconds, offset_seconds + duration if duration else None)}"
+                    f"; its timings may still line up, but its words are not "
+                    f"the run's speech")
+            segments = _segments_from_response(
+                data, allow_untimed=False, offset_seconds=offset_seconds)
+            if language is None and code:
+                print(f"[watch] language {code!r} detected by the first request",
+                      file=sys.stderr)
         remember_detected_language(code)
     elif backend == "local":
         model = model_override or _read_config_value("WHISPER_CPP_MODEL")
@@ -1762,7 +1870,9 @@ def _transcribe_file(backend: str, api_key: str, audio_path: Path,
     else:
         raise SystemExit(f"Unknown whisper backend: {backend}")
 
-    check_granularity(segments, model, refuse=model_override is None)
+    check_granularity(segments, model, refuse=not repeat)
+    if receipt and not saved and segments:
+        _save_receipt(receipt, segments, code)
     return segments
 
 
@@ -2157,6 +2267,8 @@ def transcribe_video(
                 try:
                     retry = shift_segments(_transcribe_file(
                         backend, api_key, cut[0][0], None, cut_from), cut_from)
+                except gate.RateLimited:
+                    raise
                 except SystemExit as exc:
                     print(f"[watch] cut {attempt} failed ({exc})", file=sys.stderr)
                     continue

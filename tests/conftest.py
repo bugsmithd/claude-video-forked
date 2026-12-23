@@ -4,6 +4,7 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -25,6 +26,39 @@ for _ambient in ("WATCH_QUALITY_POLICY", "WATCH_QUALITY_ROOT"):
 # Make the bundled scripts importable (mirrors watch.py's sys.path insert).
 SCRIPTS_DIR = Path(__file__).resolve().parent.parent / "skills" / "watch" / "scripts"
 sys.path.insert(0, str(SCRIPTS_DIR))
+
+
+class _FakeClock:
+    """A clock that sleeping moves forward, so no test really waits."""
+
+    def __init__(self) -> None:
+        self.now = time.time()
+        self.sleeps: list[float] = []
+
+    def time(self) -> float:
+        return self.now
+
+    def sleep(self, seconds: float) -> None:
+        self.sleeps.append(seconds)
+        self.now += seconds
+
+    def __getattr__(self, name: str):
+        return getattr(time, name)
+
+
+@pytest.fixture(autouse=True)
+def fake_clock(monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.TempPathFactory) -> _FakeClock:
+    """Keep the shared gate out of ~/.cache and make its waits instant."""
+    import download
+    import gate
+
+    clock = _FakeClock()
+    monkeypatch.setenv("WATCH_STATE_DIR", str(tmp_path_factory.mktemp("gate")))
+    monkeypatch.setenv("WATCH_RECEIPT_DIR", str(tmp_path_factory.mktemp("receipts")))
+    monkeypatch.delenv("WATCH_YT_COOKIES", raising=False)
+    monkeypatch.setattr(gate, "time", clock)
+    monkeypatch.setattr(download, "time", clock)
+    return clock
 
 
 def pytest_configure(config: pytest.Config) -> None:
@@ -136,6 +170,12 @@ def build_timed_clip(
         "-g", "1000", "-sc_threshold", "0",
         str(path),
     ])
+
+
+@pytest.fixture
+def _private_gate(fake_clock: _FakeClock) -> _FakeClock:
+    """The same clock, under the name the transcription tests use."""
+    return fake_clock
 
 
 @pytest.fixture(scope="session")
