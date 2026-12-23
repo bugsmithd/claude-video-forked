@@ -6,6 +6,22 @@ Entries below 0.5.0 are upstream's. This fork's 0.3.0 and 0.4.0 were released
 without changelog entries and are described only in git history; 0.5.0 restores
 the habit rather than back-filling from memory.
 
+## [0.7.7] — 2026-12-23
+
+### Added
+- **Spoken-list inventory.** `wq-inventory` tags cues where the video announces
+  a list ("three steps"), and `INVENTORY.md` is the prompt for the inventory
+  pass that lists what each window teaches.
+- **Recall harness.** `wq-recall` grades checker items against the miss fixture.
+
+### Changed
+- **Notes that skip a spoken list are blocked.** The note check now fails a note
+  whose video announces a list the note does not account for.
+
+### Fixed
+- **Captions came from the wrong language.** The caption track is now picked in
+  the video's own language.
+
 ## [0.7.6] — 2026-09-16
 
 ### Fixed
