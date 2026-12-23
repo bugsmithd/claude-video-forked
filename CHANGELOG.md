@@ -6,6 +6,25 @@ Entries below 0.5.0 are upstream's. This fork's 0.3.0 and 0.4.0 were released
 without changelog entries and are described only in git history; 0.5.0 restores
 the habit rather than back-filling from memory.
 
+## [0.7.8] — 2026-12-23
+
+### Added
+- **Sessions share rate-limit pauses.** Runs on the same machine take turns with
+  YouTube and with each transcription provider, and a pause one run is given is
+  obeyed by the others. The state lives in `~/.cache/watch/gate`.
+- **Finished transcript pieces are kept.** A rerun sends only the missing pieces.
+  They stay in `~/.cache/watch/receipts`, which is safe to delete.
+
+### Changed
+- **Your YouTube login is off by default.** Set `WATCH_YT_COOKIES=1` to let
+  yt-dlp use the browser cookies from your own yt-dlp config.
+- **Blocked captions are not missing captions.** When a site refuses the caption
+  request, the report says so and cloud transcription does not start by itself.
+
+### Fixed
+- **Too many YouTube requests.** Each video page is visited once and one caption
+  track is requested.
+
 ## [0.7.7] — 2026-12-23
 
 ### Added
