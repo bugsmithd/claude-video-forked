@@ -305,7 +305,7 @@ If you already watched a video this session and the user asks a follow-up, do **
 - Does not use your YouTube login unless you set `WATCH_YT_COOKIES=1`, which lets yt-dlp use the browser cookies set in your own yt-dlp config; for other sites yt-dlp follows that config. Never posts anything
 - Does not share API keys between providers (Groq key only goes to `api.groq.com`, OpenAI key only goes to `api.openai.com`)
 - Does not log, cache, or write API keys to stdout, stderr, or output files
-- Does not persist anything outside the working directory, `~/.config/watch/.env` and the small rate-limit files in `~/.cache/watch/gate` — clean up the working directory when you're done (Step 5)
+- Does not persist anything outside the working directory except: `~/.config/watch/.env`; the small rate-limit files in `~/.cache/watch/gate` (or `watch-gate` in the temp folder when the home folder cannot be written); and finished cloud transcript pieces in `~/.cache/watch/receipts`. Those pieces hold transcript text and are never deleted for you. Deleting that folder is safe: a rerun then sends the audio to the provider again. Clean up the working directory when you're done (Step 5)
 
 **Bundled scripts:** `scripts/watch.py` (entry point), `scripts/download.py` (yt-dlp wrapper), `scripts/frames.py` (ffmpeg frame extraction), `scripts/transcribe.py` (caption selection + Whisper orchestration), `scripts/whisper.py` (Groq / OpenAI clients), `scripts/setup.py` (preflight + installer)
 
