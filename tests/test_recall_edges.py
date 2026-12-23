@@ -16,7 +16,7 @@ QUOTE = "never charge before the first call"
 
 def _fixture(tmp_path, split="heldout"):
     f = tmp_path / "miss.tsv"
-    f.write_text(HEADER + f"vidE0000001\t10:00\tcaveat\tabsent\tcore\tparaphrase\t{QUOTE}\t{split}\n",
+    f.write_text(HEADER + f"vide0000001\t10:00\tcaveat\tabsent\tcore\tparaphrase\t{QUOTE}\t{split}\n",
                  encoding="utf-8")
     return f
 
@@ -24,7 +24,7 @@ def _fixture(tmp_path, split="heldout"):
 def _items(tmp_path, payload):
     d = tmp_path / "items"
     d.mkdir()
-    (d / "vidE0000001.json").write_text(json.dumps(payload), encoding="utf-8")
+    (d / "vide0000001.json").write_text(json.dumps(payload), encoding="utf-8")
     return d
 
 
@@ -63,7 +63,7 @@ def test_short_labels_row_is_exit_2_naming_file_and_row(tmp_path, capsys):
     items = _items(tmp_path, {"items": [{"id": "w9-01", "kind": "tool", "anchor": 30.0,
                                          "quote": "unrelated words only", "parent": None}]})
     labels = tmp_path / "labels.tsv"
-    labels.write_text("video_id\tid\treal\nvidE0000001\tw9-01\n", encoding="utf-8")
+    labels.write_text("video_id\tid\treal\nvide0000001\tw9-01\n", encoding="utf-8")
     code, out, err = _run(capsys, ["--fixture", str(fixture), "--items", str(items),
                                    "--split", "heldout", "--run", "final",
                                    "--labels", str(labels)])
@@ -78,7 +78,7 @@ def test_items_null_is_exit_2_naming_file(tmp_path, capsys):
     code, out, err = _run(capsys, ["--fixture", str(fixture), "--items", str(items),
                                    "--split", "heldout", "--run", "final"])
     assert code == 2 and not out.strip()
-    _one_line_error(err, "vidE0000001.json")
+    _one_line_error(err, "vide0000001.json")
 
 
 def test_non_number_anchor_is_exit_2_naming_file_and_item(tmp_path, capsys):
@@ -89,4 +89,4 @@ def test_non_number_anchor_is_exit_2_naming_file_and_item(tmp_path, capsys):
     code, out, err = _run(capsys, ["--fixture", str(fixture), "--items", str(items),
                                    "--split", "heldout", "--run", "final"])
     assert code == 2 and not out.strip()
-    _one_line_error(err, "vidE0000001.json", "w1-01")
+    _one_line_error(err, "vide0000001.json", "w1-01")

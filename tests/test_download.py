@@ -83,7 +83,7 @@ def test_pick_subtitle_prefers_original_over_translation(tmp_path):
 # --- an auto-dubbed video ----------------------------------------------------
 # YouTube's auto-dubbing gives each dubbed audio track its own "<lang>-orig"
 # caption track, so one English video arrived with twenty of them. The picker
-# took the first alphabetically, and a captions-only note on AGwNx57ABfM
+# took the first alphabetically, and a captions-only note on Bt7Wn3Kd9Qy
 # (2026-12-22, info.json language "en-US") was handed Bengali. The video's own
 # declared language says which "-orig" is the spoken one.
 
@@ -95,7 +95,7 @@ def _dubbed(out_dir: Path, language: str | None) -> None:
     out_dir.mkdir(parents=True, exist_ok=True)
     for name in DUBBED:
         (out_dir / name).write_text("WEBVTT\n", encoding="utf-8")
-    _info_json(out_dir, id="AGwNx57ABfM", language=language)
+    _info_json(out_dir, id="Bt7Wn3Kd9Qy", language=language)
 
 
 def test_a_dubbed_video_gets_the_track_in_its_own_language(monkeypatch, tmp_path):

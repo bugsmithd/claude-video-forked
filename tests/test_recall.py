@@ -74,8 +74,8 @@ ROW_Q = "never charge before the first call"
         "t-30", "t-31", "t+90", "t+91", "overlap-0.5", "overlap-0.33"])
 def test_row_caught_only_when_time_kind_and_quote_all_match(tmp_path, capsys, item, caught):
     # breaks: dropping any one of the three D6 conditions (kind, window, quote overlap)
-    rows = [("vidM0000001", "10:00", "caveat", "core", ROW_Q, "heldout")]
-    _, res = _grade(tmp_path, capsys, rows, {"vidM0000001": [item]})
+    rows = [("vidm0000001", "10:00", "caveat", "core", ROW_Q, "heldout")]
+    _, res = _grade(tmp_path, capsys, rows, {"vidm0000001": [item]})
     assert (res["overall"]["caught"], res["overall"]["total"]) == (caught, 1)
     assert res["kinds"]["caveat"]["caught"] == caught
 
@@ -95,9 +95,9 @@ def test_per_kind_table_counts_rows_of_the_split_and_rules_each_bar(tmp_path, ca
     example_w = ["useful", "minor", "core", "minor"]              # e1, e2 caught
     caveat_w = ["useful", "minor", "minor"]                       # all caught
     rows, items = [], {}
-    for kind, weights, n_caught, vid in (("steps", steps_w, 7, "vidK0000001"),
-                                         ("example", example_w, 2, "vidK0000002"),
-                                         ("caveat", caveat_w, 3, "vidK0000003")):
+    for kind, weights, n_caught, vid in (("steps", steps_w, 7, "vidk0000001"),
+                                         ("example", example_w, 2, "vidk0000002"),
+                                         ("caveat", caveat_w, 3, "vidk0000003")):
         items[vid] = []
         for n, w in enumerate(weights):
             t = 300 * (n + 1)                                     # 5:00, 10:00, ... 50:00
@@ -105,8 +105,8 @@ def test_per_kind_table_counts_rows_of_the_split_and_rules_each_bar(tmp_path, ca
             if n < n_caught:
                 items[vid].append((f"w{n + 1}-01", kind, t + 10.0, _q(kind, n)))
     # tune rows are never graded in a heldout run
-    rows += [("vidK0000004", "5:00", "tool", "core", _q("tool", 0), "tune"),
-             ("vidK0000004", "10:00", "tool", "core", _q("tool", 1), "tune")]
+    rows += [("vidk0000004", "5:00", "tool", "core", _q("tool", 0), "tune"),
+             ("vidk0000004", "10:00", "tool", "core", _q("tool", 1), "tune")]
     code, res = _grade(tmp_path, capsys, rows, items)
     got = {k: (v["caught"], v["total"], v["pass"]) for k, v in res["kinds"].items()}
     assert got == {"steps": (7, 10, True), "example": (2, 4, False), "caveat": (3, 3, True)}
@@ -122,9 +122,9 @@ def test_row_in_window_overlap_listed_by_two_windows_counts_once(tmp_path, capsy
     # breaks: counting matching items instead of rows (2/1), or treating the duplicate as a flag.
     # Row at 9:50 = 590 s sits in the 510-600 s overlap of windows 1 and 2; both list it.
     q = "write the offer before you build the funnel"
-    rows = [("vidO0000001", "9:50", "steps", "core", q, "heldout"),
-            ("vidO0000001", "30:00", "number", "minor", "charge three hundred a month", "heldout")]
-    items = {"vidO0000001": [("w1-09", "steps", 590.0, q), ("w2-01", "steps", 590.0, q)]}
+    rows = [("vido0000001", "9:50", "steps", "core", q, "heldout"),
+            ("vido0000001", "30:00", "number", "minor", "charge three hundred a month", "heldout")]
+    items = {"vido0000001": [("w1-09", "steps", 590.0, q), ("w2-01", "steps", 590.0, q)]}
     _, res = _grade(tmp_path, capsys, rows, items)
     assert (res["overall"]["caught"], res["overall"]["total"]) == (1, 2)
     assert (res["kinds"]["steps"]["caught"], res["kinds"]["steps"]["total"]) == (1, 1)
@@ -140,8 +140,8 @@ def test_row_in_window_overlap_listed_by_two_windows_counts_once(tmp_path, capsy
 def test_hms_and_mmss_stamps_read_as_the_same_seconds(tmp_path, capsys, stamp, anchor, caught):
     # breaks: parsing only mm:ss (h:mm:ss read as 1 min 2 s) or splitting on the first colon
     q = "keep the camera at eye level"
-    rows = [("vidH0000001", stamp, "tool", "useful", q, "heldout")]
-    _, res = _grade(tmp_path, capsys, rows, {"vidH0000001": [("w7-03", "tool", anchor, q)]})
+    rows = [("vidh0000001", stamp, "tool", "useful", q, "heldout")]
+    _, res = _grade(tmp_path, capsys, rows, {"vidh0000001": [("w7-03", "tool", anchor, q)]})
     assert (res["overall"]["caught"], res["overall"]["total"]) == (caught, 1)
 
 
@@ -154,8 +154,8 @@ def test_hms_and_mmss_stamps_read_as_the_same_seconds(tmp_path, capsys, stamp, a
 def test_steps_and_framework_are_one_kind_family(tmp_path, capsys, row_kind, item_kind, caught):
     # breaks: exact-kind compare (misses the family) or a family wider than steps+framework
     q = "the four parts are hook story offer close"
-    rows = [("vidF0000001", "20:00", row_kind, "core", q, "heldout")]
-    _, res = _grade(tmp_path, capsys, rows, {"vidF0000001": [("w2-04", item_kind, 1205.0, q)]})
+    rows = [("vidf0000001", "20:00", row_kind, "core", q, "heldout")]
+    _, res = _grade(tmp_path, capsys, rows, {"vidf0000001": [("w2-04", item_kind, 1205.0, q)]})
     assert (res["overall"]["caught"], res["overall"]["total"]) == (caught, 1)
     assert res["kinds"][row_kind]["caught"] == caught   # the row keeps its own kind in the table
 
@@ -170,7 +170,7 @@ def _spam_case():
     every 30 s from 0 to 900 s with that kind's row quote: 31 x 6 = 186 items, 5 per kind
     land in their row's [t-30, t+90] window (30 matched), so 156 are checker-only flags.
     Anchors 0, 30, 60, 840, 870 match no row for any kind: those 30 ids are the labelled sample."""
-    vid = "vidS0000001"
+    vid = "vids0000001"
     rows, items = [], []
     for k, kind in enumerate(SPAM_KINDS):
         rows.append((vid, f"{2 * (k + 1)}:00", kind, "core", _q(kind, 0), "heldout"))
@@ -212,12 +212,12 @@ def test_no_labels_file_fails_the_bar_even_at_full_recall(tmp_path, capsys):
 def test_tuning_run_is_refused_on_heldout_rows(tmp_path, capsys, run, split, graded_total):
     # breaks: a tuning run that grades (and so leaks) the held-out half, or a refusal that
     # also blocks the legal tune and final runs
-    rows = [("vidT0000001", "1:00", "steps", "core", _q("t", 0), "tune"),
-            ("vidT0000001", "5:00", "tool", "useful", _q("t", 1), "tune"),
-            ("vidT0000002", "3:00", "caveat", "minor", _q("t", 2), "tune"),
-            ("vidT0000003", "4:00", "steps", "core", _q("h", 0), "heldout"),
-            ("vidT0000003", "8:00", "number", "minor", _q("h", 1), "heldout")]
-    items = {"vidT0000003": [("w1-01", "steps", 245.0, _q("h", 0))]}
+    rows = [("vidt0000001", "1:00", "steps", "core", _q("t", 0), "tune"),
+            ("vidt0000001", "5:00", "tool", "useful", _q("t", 1), "tune"),
+            ("vidt0000002", "3:00", "caveat", "minor", _q("t", 2), "tune"),
+            ("vidt0000003", "4:00", "steps", "core", _q("h", 0), "heldout"),
+            ("vidt0000003", "8:00", "number", "minor", _q("h", 1), "heldout")]
+    items = {"vidt0000003": [("w1-01", "steps", 245.0, _q("h", 0))]}
     code, res = _grade(tmp_path, capsys, rows, items, run=run, split=split)
     if graded_total is None:
         assert code != 0 and res is None
@@ -238,7 +238,7 @@ def test_invariants_hold_over_random_rows_and_items(tmp_path, capsys):
     words = [f"tok{n}" for n in range(12)]
     kinds = SPAM_KINDS
     for trial in range(25):
-        vid = "vidP0000001"
+        vid = "vidp0000001"
         rows, items = [], []
         for n in range(rng.randint(1, 6)):
             t = rng.randint(0, 3600)
